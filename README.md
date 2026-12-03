@@ -1,4 +1,6 @@
-
+<p align="center">
+  <img src="images/logo.png" alt="Vostaware Logo" width="400">
+</p>
 # VOSTAWARE 1
 // Operating System 
 
