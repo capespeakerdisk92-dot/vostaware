@@ -12,9 +12,41 @@ char *scratch = (char*)0x90000;
 #define COLOR_BTN_OP   0x4F
 #define COLOR_DISPLAY  0x0A
 #define COLOR_PAPER    0xF0
+static inline unsigned char inb(unsigned short port);
+void beep(unsigned int frequency, unsigned int duration);
 
 static inline void outb(unsigned short port, unsigned char val) {
     asm volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
+}
+
+void beep(unsigned int frequency, unsigned int duration) {
+    unsigned int divisor = 1193180 / frequency;
+
+    outb(0x43, 0xB6);
+    outb(0x42, divisor & 0xFF);
+    outb(0x42, divisor >> 8);
+
+    unsigned char tmp = inb(0x61);
+    outb(0x61, tmp | 3);
+
+    for (unsigned int i = 0; i < duration * 1000; i++) {
+        asm volatile("nop");
+    }
+
+    tmp = inb(0x61);
+    outb(0x61, tmp & 0xFC);
+}
+static inline void outw(unsigned short port, unsigned short val) {
+    asm volatile ("outw %0, %1" : : "a"(val), "Nd"(port));
+}
+
+void power_off(void) {
+    outw(0x604, 0x2000);
+    outw(0xB004, 0x2000);
+
+    for (;;) {
+        asm volatile ("hlt");
+    }
 }
 
 static inline unsigned char inb(unsigned short port) {
@@ -145,6 +177,30 @@ const char *kbd_upper =
     "QWERTYUIOP" "\0\0\n\0"
     "ASDFGHJKL:\"~" "\0|"
     "ZXCVBNM<>?" "\0*\0 ";
+void get_time(int *hour, int *minute, int *second);
+void draw_boot_screen(void) {
+    draw_rect(0, 0, 80, 25, 0x17);
+
+    print_at(24, 5, "VOSTAKET SYSTEMS", 0x1F);
+
+print_at(12, 8, "V   V  OOO  SSSS TTTTT AAAAA W   W AAAAA RRRR  EEEEE", 0x1F);
+print_at(12, 9, "V   V O   O S       T  A   A W   W A   A R   R E", 0x1F);
+print_at(12, 10, " V V  O   O  SSS    T  AAAAA W W W AAAAA RRRR  EEEE", 0x1F);
+print_at(12, 11, "  V   O   O     S   T  A   A WW WW A   A R R   E", 0x1F);
+print_at(12, 12, "  V    OOO  SSSS    T  A   A W   W A   A R  RR EEEEE", 0x1F);
+
+    print_at(32, 15, "Vostaware 0.6", 0x1F);
+    print_at(27, 18, "Starting Vostaware...", 0x1F);
+
+    print_at(27, 17, "Welcome to your computer.", 0x1F);
+    print_at(25, 18, "Click ACTIVATE to go to the shadow realm.", 0x1F);
+
+    draw_rect(33, 20, 14, 3, 0x70);
+    print_at(35, 21, "[ ACTIVATE ]", 0x70);
+
+    print_at(23, 24, "Copyright Vostaket Systems", 0x1F);
+}
+
 
 void draw_desktop(void) {
     draw_rect(0, 0, VGA_WIDTH, VGA_HEIGHT, COLOR_DESKTOP);
@@ -160,14 +216,23 @@ void draw_desktop(void) {
     print_at(7, 9,  "Click an Application to Open:", 0x71);
     print_at(9, 11, "> CALC.EXE      - 4-Function Calculator", 0x74);
     print_at(9, 12, "> NOTEPAD.EXE   - Text Editor", 0x74);
-    print_at(9, 13, "  CLOCK.EXE     - System Timer", COLOR_WINDOW);
-    print_at(9, 14, "  MS-DOS.EXE    - Command Prompt", COLOR_WINDOW);
-    print_at(7, 17, "Click CALC.EXE or NOTEPAD.EXE to launch!", 0x78);
+    print_at(9, 13, "> CLOCK.EXE     - System Timer", 0x74);
+    print_at(9, 14, "> MS DOS.EXE     - Command Prompt", 0x74);
+    print_at(7, 17, "Gangsters Need To Feed", 0x78);
 
     draw_rect(0, 21, VGA_WIDTH, 4, COLOR_TASKBAR);
-    print_at(2, 22, "( VOSTAWARE )   ( CALC )   ( NOTEPAD )   ( SHELL )", 0x1F);
+print_at(2, 22, "( VOSTAWARE )   ( CALC )   ( NOTEPAD )   ( SHELL )   ( POWER OFF )", 0x1F);
 }
+void draw_dos(void) {
+    draw_window(15, 4, 50, 16, "MS-DOS.EXE");
 
+    draw_rect(17, 6, 46, 12, 0x00);
+
+    print_at(18, 7, "Vostaware MS-DOS Version 1.0", 0x0F);
+    print_at(18, 8, "(C) Vostaware Corporation", 0x0F);
+    print_at(18, 10, "Type HELP for available commands.", 0x0F);
+    print_at(18, 12, "A:\\>", 0x0F);
+}
 const char *keypad_keys = "789/456*123-C0=+";
 
 void draw_calculator(int display_val, int div_by_zero) {
@@ -216,13 +281,72 @@ void draw_notepad(int note_cx, int note_cy, int clear_paper) {
     put_char(14 + note_cx, 6 + note_cy, '_', 0xF4);
     print_at(14, 18, "Type on keyboard! Click (X) to exit.", 0x78);
 }
+unsigned char cmos_read(unsigned char reg) {
+    outb(0x70, reg);
+    return inb(0x71);
+}
 
+int bcd_to_int(unsigned char value) {
+    return (value & 0x0F) + ((value / 16) * 10);
+}
+
+void get_time(int *hour, int *minute, int *second) {
+    unsigned char status = cmos_read(0x0B);
+
+    unsigned char h = cmos_read(0x04);
+    unsigned char m = cmos_read(0x02);
+    unsigned char s = cmos_read(0x00);
+
+    int pm = h & 0x80;
+    h &= 0x7F;
+
+    if (!(status & 0x04)) {
+        h = bcd_to_int(h);
+        m = bcd_to_int(m);
+        s = bcd_to_int(s);
+    }
+
+    if (!(status & 0x02)) {
+        if (pm && h != 12) h += 12;
+        if (!pm && h == 12) h = 0;
+    }
+
+    *hour = h;
+    *minute = m;
+    *second = s;
+}
+
+void draw_clock(int hour, int minute, int second) {
+    draw_window(22, 7, 36, 9, "CLOCK.EXE");
+
+    draw_rect(27, 10, 26, 3, COLOR_DISPLAY);
+
+    char time_text[9];
+
+    time_text[0] = '0' + hour / 10;
+    time_text[1] = '0' + hour % 10;
+    time_text[2] = ':';
+    time_text[3] = '0' + minute / 10;
+    time_text[4] = '0' + minute % 10;
+    time_text[5] = ':';
+    time_text[6] = '0' + second / 10;
+    time_text[7] = '0' + second % 10;
+    time_text[8] = '\0';
+
+    print_at(36, 11, time_text, COLOR_DISPLAY);
+    print_at(27, 14, "Hardware System Clock", COLOR_WINDOW);
+    print_at(27, 15, "Click (X) to exit", COLOR_WINDOW);
+}
 int in_box(int px, int py, int x, int y, int w, int h) {
     return (px >= x && px < x + w && py >= y && py < y + h);
 }
 
 void kmain(void) {
-    int active_app = 0;
+        draw_boot_screen();
+        beep(880, 150);
+beep(1175, 150);
+beep(1568, 250);
+    int active_app = 5;
     int current_val = 0;
     int stored_val = 0;
     char pending_op = 0;
@@ -231,24 +355,38 @@ void kmain(void) {
 
     int note_cx = 0;
     int note_cy = 0;
+    int dos_x = 0;
+char dos_input[64] = "";
     int shift_held = 0;
 
-    draw_desktop();
+    
 
     mouse_init();
     int raw_x = 40 * 4;
     int raw_y = 12 * 4;
     int cur_x = 40;
     int cur_y = 12;
-
-    unsigned char saved_color = get_color(cur_x, cur_y);
-    set_color(cur_x, cur_y, 0x4F);
+unsigned char saved_color = get_color(cur_x, cur_y);
+set_color(cur_x, cur_y, 0x4F);
 
     unsigned char pkt0 = 0, pkt1 = 0, pkt2 = 0;
     int cycle = 0;
     int prev_left_click = 0;
+    int ignore_first_click = 1;
+    int last_clock_second = -1;
 
     while (1) {
+        if (active_app == 3) {
+    int h, m, s;
+    get_time(&h, &m, &s);
+
+    if (s != last_clock_second) {
+        draw_clock(h, m, s);
+        last_clock_second = s;
+
+
+    }
+}
         unsigned char status = inb(0x64);
         if (status & 0x01) {
             unsigned char data = inb(0x60);
@@ -256,7 +394,83 @@ void kmain(void) {
             if (!(status & 0x20)) {
                 if (data == 0x2A || data == 0x36) { shift_held = 1; continue; }
                 if (data == 0xAA || data == 0xB6) { shift_held = 0; continue; }
+if (data < 0x80 && active_app == 4 && data < 58) {
+    const char *table = shift_held ? kbd_upper : kbd_lower;
+    char ch = *(table + data);
 
+if (ch == '\n') {
+    dos_input[dos_x] = '\0';
+
+    if (dos_x == 4 &&
+        dos_input[0] == 'H' &&
+        dos_input[1] == 'E' &&
+        dos_input[2] == 'L' &&
+        dos_input[3] == 'P') {
+        print_at(18, 14, "HELP - CLS - VER - TIME - EXIT", 0x0F);
+    }
+    else if (dos_x == 3 &&
+        dos_input[0] == 'V' &&
+        dos_input[1] == 'E' &&
+        dos_input[2] == 'R') {
+        print_at(18, 14, "Vostaware OS Version 1.0", 0x0F);
+    }
+    else if (dos_x == 4 &&
+        dos_input[0] == 'T' &&
+        dos_input[1] == 'I' &&
+        dos_input[2] == 'M' &&
+        dos_input[3] == 'E') {
+        int h, m, s;
+        get_time(&h, &m, &s);
+        char t[9];
+        t[0] = '0' + h / 10;
+        t[1] = '0' + h % 10;
+        t[2] = ':';
+        t[3] = '0' + m / 10;
+        t[4] = '0' + m % 10;
+        t[5] = ':';
+        t[6] = '0' + s / 10;
+        t[7] = '0' + s % 10;
+        t[8] = '\0';
+        print_at(18, 14, t, 0x0F);
+    }
+    else if (dos_x == 3 &&
+        dos_input[0] == 'C' &&
+        dos_input[1] == 'L' &&
+        dos_input[2] == 'S') {
+        draw_rect(17, 6, 46, 12, 0x00);
+    }
+    else if (dos_x == 4 &&
+        dos_input[0] == 'E' &&
+        dos_input[1] == 'X' &&
+        dos_input[2] == 'I' &&
+        dos_input[3] == 'T') {
+        active_app = 0;
+        draw_desktop();
+        continue;
+    }
+    else {
+        print_at(18, 14, "Bad command.", 0x0F);
+    }
+
+    dos_x = 0;
+    dos_input[0] = '\0';
+    print_at(18, 12, "A:\\>", 0x0F);
+}
+    else if (ch == '\b') {
+        if (dos_x > 0) {
+            dos_x--;
+            dos_input[dos_x] = '\0';
+            put_char(22 + dos_x, 12, ' ', 0x0F);
+        }
+    }
+    else if (ch >= 32 && ch <= 126 && dos_x < 40) {
+        if (ch >= 'a' && ch <= 'z') ch -= 32;
+        dos_input[dos_x] = ch;
+        put_char(22 + dos_x, 12, ch, 0x0F);
+        dos_x++;
+    }
+    continue;
+}
                 if (data < 0x80 && active_app == 2 && data < 58) {
                     const char *table = shift_held ? kbd_upper : kbd_lower;
                     char ch = *(table + data);
@@ -285,8 +499,7 @@ void kmain(void) {
                         }
 
                         put_char(14 + note_cx, 6 + note_cy, '_', 0xF4);
-                        saved_color = get_color(cur_x, cur_y);
-                        set_color(cur_x, cur_y, 0x4F);
+
                     }
                 }
                 continue;
@@ -303,7 +516,7 @@ void kmain(void) {
                 int dy = (char)pkt2;
                 int left_click = pkt0 & 0x01;
 
-                set_color(cur_x, cur_y, saved_color);
+
 
                 raw_x += dx;
                 raw_y -= dy;
@@ -311,12 +524,25 @@ void kmain(void) {
                 if (raw_x >= VGA_WIDTH * 4) raw_x = VGA_WIDTH * 4 - 1;
                 if (raw_y < 0) raw_y = 0;
                 if (raw_y >= VGA_HEIGHT * 4) raw_y = VGA_HEIGHT * 4 - 1;
-
+set_color(cur_x, cur_y, saved_color);
                 cur_x = raw_x / 4;
                 cur_y = raw_y / 4;
 
-                if (left_click && !prev_left_click) {
-                    if (active_app == 0) {
+                if (left_click && !prev_left_click && !ignore_first_click) {
+                    int_to_str(cur_x, scratch);
+print_at(0, 24, "X:", 0x0F);
+print_at(2, 24, scratch, 0x0F);
+
+int_to_str(cur_y, scratch);
+print_at(6, 24, "Y:", 0x0F);
+print_at(8, 24, scratch, 0x0F);
+                    if (active_app == 5) {
+    if (in_box(cur_x, cur_y, 33, 20, 14, 3)) {
+        active_app = 0;
+        draw_desktop();
+    }
+}
+else if (active_app == 0) {
                         if (in_box(cur_x, cur_y, 9, 11, 20, 1) || in_box(cur_x, cur_y, 18, 22, 8, 1)) {
                             active_app = 1;
                             current_val = 0; stored_val = 0; pending_op = 0; reset_next = 0; div_error = 0;
@@ -328,6 +554,20 @@ note_cx = 0;
 note_cy = 0;
 draw_notepad(note_cx, note_cy, 1);
 }
+else if (in_box(cur_x, cur_y, 9, 13, 20, 1)) {
+    active_app = 3;
+    int h, m, s;
+    get_time(&h, &m, &s);
+    draw_clock(h, m, s);
+    last_clock_second = s;
+}
+else if (in_box(cur_x, cur_y, 9, 14, 20, 1)) {
+    active_app = 4;
+    draw_dos();
+}
+else if (in_box(cur_x, cur_y, 59, 22, 15, 1)) {
+    power_off();
+}
 } else if (active_app == 1) {
 if (in_box(cur_x, cur_y, 25, 4, 3, 1)) {
 active_app = 0;
@@ -338,13 +578,13 @@ for (int c = 0; c < 4; c++) {
     int bx = 27 + c * 7;
 int by = 9 + r * 2;
 if (in_box(cur_x, cur_y, bx, by, 5, 1)) {
-char key = (keypad_keys + r * 4 + c);
+char key = *(keypad_keys + r * 4 + c);
 if (key == 'C') {
 current_val = 0; stored_val = 0; pending_op = 0; reset_next = 0; div_error = 0;
 } else if (key >= '0' && key <= '9') {
 if (reset_next || div_error) { current_val = 0; reset_next = 0; div_error = 0; }
 if (current_val < 100000000) current_val = current_val * 10 + (key - '0');
-} else if (key == '+' || key == '-' || key == '' || key == '/') {
+} else if (key == '+' || key == '-' || key == '*' || key == '/') {
 stored_val = current_val; pending_op = key; reset_next = 1;
 } else if (key == '=') {
 if (pending_op == '+') current_val = stored_val + current_val;
@@ -361,21 +601,40 @@ draw_calculator(current_val, div_error);
 }
 }
 }
-} else if (active_app == 2) {
+}
+
+else if (active_app == 2) {
     if (in_box(cur_x, cur_y, 13, 3, 3, 1)) {
-active_app = 0;
-draw_desktop();
+        active_app = 0;
+        draw_desktop();
+    }
+    else if (in_box(cur_x, cur_y, 47, 5, 9, 1)) {
+        note_cx = 0;
+        note_cy = 0;
+        draw_notepad(note_cx, note_cy, 1);
+    }
 }
-else if (in_box(cur_x, cur_y, 47, 5, 9, 1)) {
-note_cx = 0;
-note_cy = 0;
-draw_notepad(note_cx, note_cy, 1);
+else if (active_app == 3) {
+    if (in_box(cur_x, cur_y, 23, 7, 3, 1)) {
+        active_app = 0;
+        draw_desktop();
+
+
+    }
+}
+else if (active_app == 4) {
+    if (in_box(cur_x, cur_y, 16, 4, 3, 1)) {
+        active_app = 0;
+        draw_desktop();
+    }
 }
 }
-}
+
 prev_left_click = left_click;
+ignore_first_click = 0;
 saved_color = get_color(cur_x, cur_y);
 set_color(cur_x, cur_y, left_click ? 0x2F : 0x4F);
+
 }
 }
 }
